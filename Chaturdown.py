@@ -258,7 +258,7 @@ ENABLE_NETWORK_LOG = False
 # END OF CONFIGURATION
 # ============================================================
 
-SCRIPT_VERSION = "V5.1.1"
+SCRIPT_VERSION = "V5.1.2"
 _GITHUB_RELEASES_API = "https://api.github.com/repos/reveler-hub/Chaturdown/releases/latest"
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1171,7 +1171,6 @@ def _launch(username: str):
             import traceback
             traceback.print_exc()
             set_api_status(f"Status: Crash in download thread for {username} (see terminal)")
-            _STOP.set()
         finally:
             with _active_lock: _active.pop(username, None)
             SHARED_STATE[username]["status"] = "Offline"
@@ -1336,8 +1335,8 @@ def watch_loop(usernames: list[str]):
         auto_watched = auto_online_now | still_finishing
         CB_USERNAMES = usernames + sorted(auto_watched - explicit)
 
-    try:
-        while not _STOP.is_set():
+    while not _STOP.is_set():
+        try:
             _maybe_reload_models()
 
             attempt += 1
@@ -1374,20 +1373,19 @@ def watch_loop(usernames: list[str]):
                     SHARED_STATE[u]["status"] = "Offline"
                     SHARED_STATE[u]["progress"] = ""
                     SHARED_STATE[u]["target"] = None
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            set_api_status("Status: Error in watcher loop — retrying (see terminal)")
 
-            snooze = random.randint(POLL_MIN, POLL_MAX)
-            for _ in range(snooze):
-                if _STOP.is_set(): break
-                if _maybe_reload_models():
-                    # List changed mid-snooze — go re-poll live status now
-                    # instead of waiting out the rest of this snooze.
-                    break
-                time.sleep(1)
-    except Exception:
-        import traceback
-        traceback.print_exc()
-        set_api_status("Status: Fatal error in watcher thread (see terminal for details)")
-        _STOP.set()
+        snooze = random.randint(POLL_MIN, POLL_MAX)
+        for _ in range(snooze):
+            if _STOP.is_set(): break
+            if _maybe_reload_models():
+                # List changed mid-snooze — go re-poll live status now
+                # instead of waiting out the rest of this snooze.
+                break
+            time.sleep(1)
 
 # ============================================================================
 # TUI DISPLAY LOGIC
