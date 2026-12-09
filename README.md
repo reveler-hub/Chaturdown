@@ -38,8 +38,8 @@ Monitors multiple Chaturbate rooms simultaneously and automatically records any 
 
 ## Requirements
 
-- Python 3.10+
-- `ffmpeg` — must be installed as a system package (see below)
+- Python 3.10+ (on Windows: 3.10 to 3.14 — see below) **or** [uv](https://docs.astral.sh/uv/). If you have neither, the setup script offers to install uv for you, and uv downloads its own private copy of Python just for Chaturdown
+- `ffmpeg`. The setup script offers to install it for you if it's missing
 - All Python dependencies are installed into the venv automatically by the setup script for your OS
 - **Runs natively on Linux, macOS, and Windows** — no WSL needed. On Windows, `curses` is provided by the `windows-curses` package (installed automatically by `setup_windows.bat`), and `Chaturdown.py` can be launched by double-clicking it once setup has run.
 
@@ -47,47 +47,48 @@ Monitors multiple Chaturbate rooms simultaneously and automatically records any 
 
 ## Installation
 
+The setup script does almost everything for you. It always asks before installing anything on your system.
+
 ### Windows
 
-1. **Install Python**, if you don't already have it: [python.org/downloads](https://www.python.org/downloads/)
-
-   > **Important:** on the first screen of the installer, tick **"Add python.exe to PATH"** before clicking Install — it's off by default on some versions. If you already installed Python without it, re-run the installer, choose "Modify", and enable it from there.
-
-2. **Install ffmpeg** (a binary, not a pip package — yt-dlp needs it on PATH to mux audio and video):
-   ```
-   winget install ffmpeg
-   ```
-   Run that from a terminal (PowerShell or Command Prompt). Afterward, **close and reopen** any terminal windows before running Chaturdown — Windows won't recognize the new install in a window that was already open.
-
-3. **Download this project** (green "Code" button → "Download ZIP" if you're not using git) and unzip it somewhere, or:
+1. **Download this project** (green "Code" button → "Download ZIP" if you're not using git) and unzip it somewhere, or:
    ```
    git clone https://github.com/reveler-hub/chaturdown.git
    cd chaturdown
    ```
 
-4. **Run `setup_windows.bat`** — double-click it, or run it from a terminal in that folder. It creates the `Chaturdown_Venv\` virtual environment and installs all Python dependencies (`requests`, `yt-dlp`, `windows-curses`) into it.
+2. **Run `setup_windows.bat`** — double-click it, or run it from a terminal in that folder. It will:
+   - Use uv if you have it (with its own Python 3.13), otherwise your installed Python if it's version 3.10 to 3.14. If you have neither, or your Python is too new, it offers to install uv (`winget install astral-sh.uv`), so you don't need to install Python yourself. Your own Python is never changed
+   - Create the `Chaturdown_Venv\` virtual environment and install all Python dependencies (`requests`, `yt-dlp`, `windows-curses`) into it
+   - Offer to install ffmpeg (`winget install ffmpeg`) if it's missing
+   - Ask for your browser's User-Agent (see [Add cookies and set your User-Agent](#add-cookies-and-set-your-user-agent))
 
-5. Continue with [Add cookies and set your User-Agent](#add-cookies-and-set-your-user-agent) below.
+   > Prefer installing Python yourself? Get **Python 3.14 or older** from [python.org/downloads/windows](https://www.python.org/downloads/windows/), regular 64-bit — not the newest release, and not the ARM64 or "free-threaded" builds. `windows-curses`, which draws Chaturdown's screen on Windows, doesn't support those yet. If setup finds one of them, it leaves it alone and offers uv instead. Tick **"Add python.exe to PATH"** on the first screen of the installer.
+
+3. Export your cookies — see [Add cookies and set your User-Agent](#add-cookies-and-set-your-user-agent) below.
 
 ### macOS / Linux
 
-1. **Install system dependencies** — installs Python and ffmpeg together. ffmpeg is a binary and cannot be installed into a venv — it must be a system package, or yt-dlp cannot mux audio and video.
+1. **Clone the repository**
 
    ```bash
-   # Ubuntu / Debian
-   sudo apt install python3 python3-pip python3-venv ffmpeg git
-
-   # Arch
-   sudo pacman -Syu python python-pip ffmpeg git
-
-   # Fedora
-   sudo dnf install python3 python3-pip python3-venv ffmpeg git
-
-   # macOS
-   brew install python ffmpeg
+   git clone https://github.com/reveler-hub/chaturdown.git
+   cd chaturdown
    ```
 
-   Verify ffmpeg installed correctly: `ffmpeg -version`
+2. **Run setup**
+
+   ```bash
+   ./setup.sh
+   ```
+
+   `setup.sh` will:
+   - Use uv if you have it, otherwise your system's Python 3.10+. If neither works (for example Debian/Ubuntu without `python3-venv`), it offers to install uv for you
+   - Create the `Chaturdown_Venv/` virtual environment and install all Python dependencies (`requests`, `yt-dlp`) into it
+   - Offer to install ffmpeg with your package manager (`apt`, `dnf`, `pacman` or `brew`) if it's missing. On Linux this asks for your password
+   - Ask for your browser's User-Agent (see [Add cookies and set your User-Agent](#add-cookies-and-set-your-user-agent))
+
+   > Prefer installing things yourself first? `sudo apt install python3 python3-venv ffmpeg` (Ubuntu/Debian), `sudo pacman -S python ffmpeg` (Arch), `sudo dnf install python3 ffmpeg` (Fedora) or `brew install python ffmpeg` (macOS).
 
    #### Fix missing emoji (tofu squares □□□)
 
@@ -100,44 +101,23 @@ Monitors multiple Chaturbate rooms simultaneously and automatically records any 
 
    Then restart your terminal.
 
-2. **Clone the repository**
-
-   ```bash
-   git clone https://github.com/reveler-hub/chaturdown.git
-   cd chaturdown
-   chmod +x *
-   ```
-
-3. **Run setup**
-
-   ```bash
-   ./setup.sh
-   ```
-
-   `setup.sh` will:
-   - Create the `Chaturdown_Venv/` virtual environment
-   - Install all Python dependencies (`requests`, `yt-dlp`) into the venv
-
-4. Continue with [Add cookies and set your User-Agent](#add-cookies-and-set-your-user-agent) below.
+3. Export your cookies — see [Add cookies and set your User-Agent](#add-cookies-and-set-your-user-agent) below.
 
 ### Add cookies and set your User-Agent
 
 Chaturdown requires a Netscape-format cookies file to authenticate with Chaturbate, **and** a matching User-Agent — both are required, not optional. Chaturbate's Cloudflare protection ties your session to the specific browser that exported the cookies, and will block every request with a `403 Forbidden` error if the User-Agent doesn't match, even with valid, freshly-exported cookies.
+
+**User-Agent:** the setup script asks for it and saves it in `Chaturdown_Settings.txt`. To get it, open **[whatsmyua.info](https://whatsmyua.info/)** in the browser you'll export cookies from and copy the string at the top (it starts with `Mozilla/5.0`). You can also Google **"what is my user agent"**. To change it later, run setup again. (Setting `USER_AGENT` near the top of `Chaturdown.py` still works too, but `Chaturdown_Settings.txt` takes priority if it exists.)
+
+**Cookies:** this is the one step that can't be automated, because only your own browser can export them.
 
 1. Install a browser extension such as [Get cookies.txt LOCALLY](https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc) (Chrome) or
 https://addons.mozilla.org/en-US/firefox/addon/get-cookies-txt-locally/ (Firefox)
 2. Navigate to `chaturbate.com` while logged in
 3. Use the extension to export cookies for the current site
 4. Save the file as `Chaturdown_Cookies.txt` in the same folder as `Chaturdown.py`
-5. Get that **same browser's** User-Agent string — either:
-   - Google: search **"what is my user agent"** and copy the string from under the AI-generated answer.
-   - Visit **[whatsmyua.info](https://whatsmyua.info/)** — shown right at the top, under "Enter a user-agent string:".
-6. Open `Chaturdown.py` and set `USER_AGENT` near the top of the config section to that exact string:
-   ```python
-   USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ..."
-   ```
 
-**Important:** match the browser that *exported the cookies*, not the machine `Chaturdown.py` happens to be running on. If you exported cookies from Chrome on your everyday desktop but run Chaturdown somewhere else (a VM, a headless server, etc.), `USER_AGENT` should still describe that original Chrome — not the OS actually running the script.
+**Important:** match the browser that *exported the cookies*, not the machine `Chaturdown.py` happens to be running on. If you exported cookies from Chrome on your everyday desktop but run Chaturdown somewhere else (a VM, a headless server, etc.), the User-Agent should still describe that original Chrome — not the OS actually running the script.
 
 If Cloudflare ever starts blocking requests later, export a fresh cookies file from that same browser and replace `Chaturdown_Cookies.txt` — no restart needed, Chaturdown picks it up on the next poll cycle. If it's still blocked with fresh cookies and a correctly matching User-Agent, see [Proxy](https://github.com/reveler-hub/Chaturdown/wiki/Proxy) on the wiki — you may also need one.
 
@@ -256,6 +236,7 @@ chaturdown/
 ├── requirements.txt
 ├── models.txt                   # usernames to watch, checked automatically for changes
 ├── Chaturdown_Cookies.txt       # your exported browser cookies
+├── Chaturdown_Settings.txt      # your User-Agent, saved by setup
 ├── Chaturdown_logs.txt     # rolling 2-day download history
 ├── native_fetch.py        # doesn't work on Windows
 └── Videos/
@@ -270,7 +251,7 @@ chaturdown/
 
 ## Troubleshooting
 
-**Status bar shows "Cloudflare blocked" / 403 Forbidden** — Almost always a missing or mismatched `USER_AGENT`: it's required, and must exactly match the browser you exported cookies from — not the OS actually running the script (see [Add cookies and set your User-Agent](#add-cookies-and-set-your-user-agent)). If it's already set correctly and the cookies are freshly exported, see [Proxy](https://github.com/reveler-hub/Chaturdown/wiki/Proxy) — you may also need one.
+**Status bar shows "Cloudflare blocked" / 403 Forbidden** — Almost always a missing or mismatched User-Agent: it's required, and must exactly match the browser you exported cookies from — not the OS actually running the script. Run setup again (`./setup.sh` or `setup_windows.bat`) to check or change it; it shows the one currently saved (see [Add cookies and set your User-Agent](#add-cookies-and-set-your-user-agent)). If it's already set correctly and the cookies are freshly exported, see [Proxy](https://github.com/reveler-hub/Chaturdown/wiki/Proxy) — you may also need one.
 
 For every other error message (missing cookie file, no usernames found, blank emoji squares, ffmpeg not found, stalled downloads, etc.): see [Troubleshooting](https://github.com/reveler-hub/Chaturdown/wiki/Troubleshooting) on the wiki.
 

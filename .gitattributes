@@ -1,0 +1,4 @@
+# cmd.exe mis-parses goto/call labels in LF-only batch files — always
+# check these out (and ship them in GitHub ZIPs) with CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf

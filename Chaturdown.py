@@ -142,6 +142,10 @@ PROXY = ""
 #      AI-generated answer box at the top.
 #   2. Visit https://whatsmyua.info/ — it's shown right at the top, under
 #      "Enter a user-agent string:".
+#
+# Setup (setup.sh / setup_windows.bat) asks for this and saves it in
+# Chaturdown_Settings.txt instead, which takes priority over the value
+# here — so you can leave this blank if you entered it during setup.
 USER_AGENT = ""
 
 # ============================================================
@@ -292,6 +296,34 @@ _venv_ytdlp = BASE_DIR / "Chaturdown_Venv" / ("Scripts/yt-dlp.exe" if IS_WINDOWS
 YTDLP_EXE = str(_venv_ytdlp) if _venv_ytdlp.exists() else (shutil.which("yt-dlp") or "yt-dlp")
 
 COOKIES_FILE = BASE_DIR / "Chaturdown_Cookies.txt"
+SETTINGS_FILE = BASE_DIR / "Chaturdown_Settings.txt"
+
+def _load_settings_file() -> None:
+    """Apply overrides from Chaturdown_Settings.txt, which setup.sh /
+    setup_windows.bat write when they ask for your User-Agent. Only the
+    keys handled below are read; anything else in the file is ignored.
+    If the file doesn't exist, the values in the configuration section
+    above are used exactly as they are.
+    """
+    global USER_AGENT
+    try:
+        # utf-8-sig: tolerate a BOM if the file was edited in Notepad.
+        lines = SETTINGS_FILE.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip().upper(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1].strip()
+        if key == "USER_AGENT" and value:
+            USER_AGENT = value
+
+_load_settings_file()
+
 UPDATE_CHECK_SKIP_FILE = BASE_DIR / ".chaturdown_skip_update_check"
 
 def _version_key(tag: str) -> tuple[int, ...]:
