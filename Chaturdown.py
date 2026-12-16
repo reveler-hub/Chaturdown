@@ -247,18 +247,17 @@ SPEED_SAMPLE_INTERVAL = 2      # seconds between speed re-samples; only used if 
 # Real-world testing on Linux with a ~4hr/multiple recordings, and
 # misterkoko's NAS — see GitHub issue #3) found this fixes real fragmenting/
 # audio-desync/bitrate problems that showed up specifically on some setups
-# (particularly NAS/locked-down environments) with the default engine. It's
-# still newer and less battle-tested than the default engine, which is why
-# this defaults to off rather than replacing the default outright.
+# (particularly NAS/locked-down environments) with the yt-dlp engine.
 #
 # NOT SUPPORTED ON WINDOWS — native_fetch.py uses os.mkfifo() for its
 # internal pipes, which doesn't exist there. Leaving this True on Windows
 # fails a startup check rather than crashing mid-recording.
 #
-# ON BY DEFAULT (Linux/macOS) since Dec 2026: Chaturbate's CDN now refuses
-# ffmpeg's own connections (HTTP 403), so the default yt-dlp engine can't
-# record at all until yt-dlp is fixed (yt-dlp/yt-dlp#18231). native_fetch.py
-# gets around it with browser impersonation (curl_cffi).
+# ON BY DEFAULT (Linux/macOS) since V5.3: from 2026-12-11 to 2026-12-16
+# Chaturbate's CDN refused ffmpeg's own connections (HTTP 403), so the yt-dlp
+# engine couldn't record (yt-dlp/yt-dlp#18231). Chaturbate has reverted that
+# and yt-dlp works again, but native_fetch.py stays the default because its
+# browser impersonation (curl_cffi) keeps working if the block comes back.
 USE_NATIVE_FETCHER = not sys.platform.startswith("win")
 
 # ============================================================
@@ -277,7 +276,7 @@ ENABLE_NETWORK_LOG = False
 # END OF CONFIGURATION
 # ============================================================
 
-SCRIPT_VERSION = "V5.3"
+SCRIPT_VERSION = "V5.3.1"
 _GITHUB_RELEASES_API = "https://api.github.com/repos/reveler-hub/Chaturdown/releases/latest"
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -496,6 +495,10 @@ def _cb_session() -> requests.Session:
     if COOKIES_FILE.exists():
         for line in COOKIES_FILE.read_text().splitlines():
             line = line.strip()
+            # Browser exports mark HttpOnly cookies with a "#HttpOnly_"
+            # prefix; they're real cookies, not comments.
+            if line.startswith("#HttpOnly_"):
+                line = line[len("#HttpOnly_"):]
             if not line or line.startswith("#"):
                 continue
             parts = line.split("\t")

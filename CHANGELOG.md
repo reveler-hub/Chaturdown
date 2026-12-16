@@ -1,5 +1,14 @@
 # Changelog
 
+## V5.3.1 — Bug Fixes (December 2026)
+
+Two small fixes to how Chaturdown reads your cookies file:
+
+* **HttpOnly cookies are no longer skipped.** Some browser extensions write HttpOnly cookies on lines that start with `#HttpOnly_`. Chaturdown treated those lines as comments and ignored them, both in the live check and in the native fetcher's stream lookup. They're now read like any other cookie. (Recording through yt-dlp, which Windows uses, was never affected.)
+* **Cookie domains are matched exactly.** The native fetcher kept any cookie whose domain merely *contained* "chaturbate.com", such as `chaturbate.com.example.net`. It now only uses cookies for `chaturbate.com` and its subdomains. This fixes the code scanning alert `py/incomplete-url-substring-sanitization`.
+
+No configuration changes needed, and there's no need to re-export your cookies.
+
 ## December 16, 2026: Windows can record again
 
 Chaturbate has reverted the December 11 change. Its video servers accept ordinary connections again, so plain yt-dlp/ffmpeg records normally (reported in [yt-dlp#18231](https://github.com/yt-dlp/yt-dlp/issues/18231) and confirmed with a test recording on December 17).
