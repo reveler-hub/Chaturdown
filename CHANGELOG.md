@@ -1,5 +1,13 @@
 # Changelog
 
+## December 16, 2026: Windows can record again
+
+Chaturbate has reverted the December 11 change. Its video servers accept ordinary connections again, so plain yt-dlp/ffmpeg records normally (reported in [yt-dlp#18231](https://github.com/yt-dlp/yt-dlp/issues/18231) and confirmed with a test recording on December 17).
+
+- **Windows:** recording works again with no changes. Chaturdown on Windows has always used yt-dlp, so just start it as usual. If you haven't updated yt-dlp for a while, run `Chaturdown_Venv\Scripts\pip install --upgrade yt-dlp`.
+- **Linux/macOS:** nothing to do. The native fetcher stays the default, because it keeps working if Chaturbate brings the block back. To use the old yt-dlp engine instead, set `USE_NATIVE_FETCHER = False` in `Chaturdown.py`.
+- The README and wiki have their Windows instructions back.
+
 ## V5.3 — Recording Fix (December 2026)
 
 ### Why this update is needed
@@ -24,7 +32,7 @@ The same break affects everyone using yt-dlp for Chaturbate. It's tracked upstre
 ### What you need to do
 
 - **Linux/macOS:** update, then run `./setup.sh` again to install `curl_cffi`. That's all.
-- **Windows:** recording still won't work for now. The native fetcher relies on a feature Windows doesn't have (named pipes via `os.mkfifo`), and the yt-dlp engine stays blocked until yt-dlp is fixed upstream. Running Chaturdown under WSL works in the meantime.
+- **Windows:** ~~recording still won't work for now.~~ Works again since December 16 (see above). The native fetcher relies on a feature Windows doesn't have (named pipes via `os.mkfifo`), so Windows records with yt-dlp.
 
 ### Unchanged
 
