@@ -105,12 +105,19 @@ def resolve_hls_url(username: str, cookies_file, user_agent, proxies=None) -> tu
         with open(cookies_file) as f:
             cookie_lines = f.read().splitlines()
         for line in cookie_lines:
+            # Browser exports mark HttpOnly cookies with a "#HttpOnly_"
+            # prefix; they're real cookies, not comments.
+            if line.startswith("#HttpOnly_"):
+                line = line[len("#HttpOnly_"):]
             if not line.strip() or line.startswith("#"):
                 continue
             parts = line.split("\t")
             if len(parts) >= 7:
                 domain, _flag, path, _secure, _exp, name, value = parts[:7]
-                if "chaturbate.com" in domain:
+                # Exact host match: a substring check would also accept
+                # e.g. "chaturbate.com.example.net".
+                host = domain.lstrip(".").lower()
+                if host == "chaturbate.com" or host.endswith(".chaturbate.com"):
                     jar[name] = value
         cookies = jar
     r = requests.post(CHATVIDEOCONTEXT_URL, data={"room_slug": username},
