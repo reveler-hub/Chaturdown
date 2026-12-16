@@ -1,3 +1,4 @@
 requests
 yt-dlp
+curl_cffi
 windows-curses; sys_platform == "win32"

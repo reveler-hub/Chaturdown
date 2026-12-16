@@ -148,6 +148,16 @@ PROXY = ""
 # here — so you can leave this blank if you entered it during setup.
 USER_AGENT = ""
 
+# IMPERSONATE: which browser the native fetcher pretends to be when it
+# downloads the stream. Since Dec 2026 Chaturbate's video servers refuse
+# connections that don't look like a real browser (HTTP 403). This does
+# NOT need to match the browser you exported cookies from — the video
+# servers never see your cookies. Only change it if recordings start
+# failing with 403 again. Choices: "firefox", "chrome", "safari", "edge".
+# Can also be set in Chaturdown_Settings.txt (IMPERSONATE = chrome), which
+# takes priority over the value here.
+IMPERSONATE = "firefox"
+
 # ============================================================
 # ADVANCED CONFIGURATION
 # ============================================================
@@ -244,7 +254,12 @@ SPEED_SAMPLE_INTERVAL = 2      # seconds between speed re-samples; only used if 
 # NOT SUPPORTED ON WINDOWS — native_fetch.py uses os.mkfifo() for its
 # internal pipes, which doesn't exist there. Leaving this True on Windows
 # fails a startup check rather than crashing mid-recording.
-USE_NATIVE_FETCHER = False
+#
+# ON BY DEFAULT (Linux/macOS) since Dec 2026: Chaturbate's CDN now refuses
+# ffmpeg's own connections (HTTP 403), so the default yt-dlp engine can't
+# record at all until yt-dlp is fixed (yt-dlp/yt-dlp#18231). native_fetch.py
+# gets around it with browser impersonation (curl_cffi).
+USE_NATIVE_FETCHER = not sys.platform.startswith("win")
 
 # ============================================================
 # NETWORK LOG (optional — off by default)
@@ -262,7 +277,7 @@ ENABLE_NETWORK_LOG = False
 # END OF CONFIGURATION
 # ============================================================
 
-SCRIPT_VERSION = "V5.2"
+SCRIPT_VERSION = "V5.3"
 _GITHUB_RELEASES_API = "https://api.github.com/repos/reveler-hub/Chaturdown/releases/latest"
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -305,7 +320,7 @@ def _load_settings_file() -> None:
     If the file doesn't exist, the values in the configuration section
     above are used exactly as they are.
     """
-    global USER_AGENT
+    global USER_AGENT, IMPERSONATE
     try:
         # utf-8-sig: tolerate a BOM if the file was edited in Notepad.
         lines = SETTINGS_FILE.read_text(encoding="utf-8-sig").splitlines()
@@ -321,6 +336,8 @@ def _load_settings_file() -> None:
             value = value[1:-1].strip()
         if key == "USER_AGENT" and value:
             USER_AGENT = value
+        elif key == "IMPERSONATE" and value:
+            IMPERSONATE = value.lower()
 
 _load_settings_file()
 
@@ -990,6 +1007,8 @@ def _build_native_fetch_cmd(username: str, output_path: Path) -> list[str]:
         cmd += ["--cookies", str(COOKIES_FILE)]
     if USER_AGENT:
         cmd += ["--user-agent", USER_AGENT]
+    if IMPERSONATE:
+        cmd += ["--impersonate", IMPERSONATE]
     if PROXY:
         cmd += ["--proxy", PROXY]
     return cmd

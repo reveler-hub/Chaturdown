@@ -43,7 +43,7 @@ Usage (drop-in replacement for the yt-dlp subprocess Chaturdown
 launches -- same argv contract, same stdout-heartbeat-for-watchdog
 behavior, same SIGINT-then-30s-then-SIGKILL termination Chaturdown
 already uses via _terminate_process):
-    native_fetch.py <username> <output_path> [--cookies FILE] [--user-agent UA]
+    native_fetch.py <username> <output_path> [--cookies FILE] [--user-agent UA] [--impersonate BROWSER]
 """
 import argparse
 import os
@@ -56,7 +56,11 @@ import threading
 import time
 import urllib.parse
 
-import requests
+# curl_cffi, not plain requests: since 2026-12-11 Chaturbate's CDN refuses
+# (HTTP 403) any client whose TLS fingerprint doesn't look like a real
+# browser -- plain requests and ffmpeg both get blocked. curl_cffi copies a
+# real browser's handshake. See yt-dlp/yt-dlp#18231.
+from curl_cffi import requests
 
 CHATVIDEOCONTEXT_URL = "https://chaturbate.com/get_edge_hls_url_ajax/"
 SEGMENT_MAX_RETRIES = 5
@@ -65,6 +69,12 @@ REQUEST_TIMEOUT = 15
 BLOCKING_RELOAD_TIMEOUT = 20  # segments land every ~1.6-2s; well above that
 NO_PROGRESS_TIMEOUT = 60  # neither track landing a segment this long -> stalled, exit and let Chaturdown relaunch
 PLAYLIST_RESYNC_AFTER_FAILURES = 5  # consecutive playlist-reload failures before re-resolving a fresh chunklist URL
+# Browser to impersonate (overridden by --impersonate, which Chaturdown.py
+# passes from its IMPERSONATE setting). If the CDN starts returning 403
+# again, try another one: "chrome", "safari", "edge".
+IMPERSONATE = "firefox"
+# The CDN also requires these on every playlist/segment request.
+CDN_HEADERS = {"Origin": "https://chaturbate.com", "Referer": "https://chaturbate.com/"}
 
 # Locked output-side flags -- MUST stay in sync with Chaturdown.py's
 # "ffmpeg:" downloader-args string. Never touched by this script's own
@@ -91,7 +101,7 @@ def resolve_hls_url(username: str, cookies_file, user_agent, proxies=None) -> tu
         headers["User-Agent"] = user_agent
     cookies = None
     if cookies_file:
-        jar = requests.cookies.RequestsCookieJar()
+        jar = {}
         with open(cookies_file) as f:
             cookie_lines = f.read().splitlines()
         for line in cookie_lines:
@@ -100,10 +110,12 @@ def resolve_hls_url(username: str, cookies_file, user_agent, proxies=None) -> tu
             parts = line.split("\t")
             if len(parts) >= 7:
                 domain, _flag, path, _secure, _exp, name, value = parts[:7]
-                jar.set(name, value, domain=domain.lstrip("."), path=path)
+                if "chaturbate.com" in domain:
+                    jar[name] = value
         cookies = jar
     r = requests.post(CHATVIDEOCONTEXT_URL, data={"room_slug": username},
-                       headers=headers, cookies=cookies, proxies=proxies, timeout=REQUEST_TIMEOUT)
+                       headers=headers, cookies=cookies, proxies=proxies, timeout=REQUEST_TIMEOUT,
+                       impersonate=IMPERSONATE)
     data = r.json()
     return data.get("url") or None, data.get("room_status", "")
 
@@ -153,9 +165,7 @@ class TrackFetcher:
         self.name = name
         self.chunklist_url = chunklist_url
         self.pipe_path = pipe_path
-        self.session = requests.Session()
-        if proxies:
-            self.session.proxies.update(proxies)
+        self.session = requests.Session(impersonate=IMPERSONATE, headers=CDN_HEADERS, proxies=proxies)
         self.proxies = proxies
         # role/username/cookies/user_agent are only needed to re-resolve a
         # fresh chunklist URL when the current one's signed token expires
@@ -221,7 +231,8 @@ class TrackFetcher:
             if not hls_url:
                 log(f"[{self.name}] resync: room not public (status={room_status})")
                 return False
-            r = requests.get(hls_url, proxies=self.proxies, timeout=REQUEST_TIMEOUT)
+            r = requests.get(hls_url, headers=CDN_HEADERS, proxies=self.proxies,
+                             timeout=REQUEST_TIMEOUT, impersonate=IMPERSONATE)
             r.raise_for_status()
             video_url, audio_url = pick_best_variant(r.text, hls_url)
             new_url = video_url if self.role == "video" else audio_url
@@ -251,8 +262,24 @@ class TrackFetcher:
 
     def run(self):
         try:
-            r = self.session.get(self.chunklist_url, timeout=REQUEST_TIMEOUT)
-            r.raise_for_status()
+            # Retry the first fetch: with browser impersonation, several
+            # brand-new TLS connections opened at the same moment sometimes
+            # fail the handshake (seen with the "firefox" profile).
+            r = None
+            for attempt in range(SEGMENT_MAX_RETRIES):
+                if _stop.is_set():
+                    return
+                try:
+                    r = self.session.get(self.chunklist_url, timeout=REQUEST_TIMEOUT)
+                    r.raise_for_status()
+                    break
+                except requests.exceptions.RequestException as e:
+                    log(f"[{self.name}] initial playlist fetch failed: {e}; retrying")
+                    r = None
+                    time.sleep(1 + attempt)
+            if r is None:
+                log(f"[{self.name}] fatal: could not fetch the playlist")
+                return
             text = r.text
             base = self.chunklist_url
 
@@ -358,13 +385,19 @@ class TrackFetcher:
 
 
 def main():
+    global IMPERSONATE
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("username")
     parser.add_argument("output_path")
     parser.add_argument("--cookies", default=None)
     parser.add_argument("--user-agent", default=None)
     parser.add_argument("--proxy", default=None)
+    parser.add_argument("--impersonate", default=None,
+                        help='browser to impersonate, e.g. firefox, chrome, safari (default: %s)' % IMPERSONATE)
     args = parser.parse_args()
+
+    if args.impersonate:
+        IMPERSONATE = args.impersonate
 
     proxies = {"http": args.proxy, "https": args.proxy} if args.proxy else None
 
@@ -380,7 +413,8 @@ def main():
         log(f"room not public (status={room_status})")
         sys.exit(1)
 
-    r = requests.get(hls_url, proxies=proxies, timeout=REQUEST_TIMEOUT)
+    r = requests.get(hls_url, headers=CDN_HEADERS, proxies=proxies,
+                     timeout=REQUEST_TIMEOUT, impersonate=IMPERSONATE)
     r.raise_for_status()
     video_url, audio_url = pick_best_variant(r.text, hls_url)
     log(f"video: {video_url.split('?')[0]}")
@@ -411,6 +445,7 @@ def main():
     t1 = threading.Thread(target=video_fetcher.run, daemon=True)
     t2 = threading.Thread(target=audio_fetcher.run, daemon=True)
     t1.start()
+    time.sleep(1)  # stagger the two TLS handshakes (see TrackFetcher.run)
     t2.start()
 
     last_report = time.time()
