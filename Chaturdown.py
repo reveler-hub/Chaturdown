@@ -276,7 +276,7 @@ ENABLE_NETWORK_LOG = False
 # END OF CONFIGURATION
 # ============================================================
 
-SCRIPT_VERSION = "V5.3.1"
+SCRIPT_VERSION = "V5.3.2"
 _GITHUB_RELEASES_API = "https://api.github.com/repos/reveler-hub/Chaturdown/releases/latest"
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1404,6 +1404,7 @@ def watch_loop(usernames: list[str]):
             if USE_FOLLOWED_ROOMS_BULK_CHECK and AUTO_WATCH_FOLLOWED_ONLINE:
                 _sync_auto_watched(online_set)
 
+            launched_this_poll = False
             for u in CB_USERNAMES:
                 is_live = u in online_set
                 is_dl = _is_active(u)
@@ -1420,7 +1421,16 @@ def watch_loop(usernames: list[str]):
                             SHARED_STATE[u]["error_msg"] = "Low disk space — download not started"
                             continue
                         SHARED_STATE[u]["status"] = "Online"
+                        if USE_NATIVE_FETCHER and launched_this_poll:
+                            # Space out starts: two native-fetcher recordings
+                            # starting in the same second can fail their TLS
+                            # handshakes (TLS13_DOWNGRADE) and then keep
+                            # colliding on every later poll.
+                            _STOP.wait(random.uniform(1.5, 4.0))
+                            if _STOP.is_set():
+                                break
                         _launch(u)
+                        launched_this_poll = True
                     else:
                         SHARED_STATE[u]["status"] = "Online"
                 else:

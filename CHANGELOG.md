@@ -1,5 +1,14 @@
 # Changelog
 
+## V5.3.2 — Bug Fix (December 2026)
+
+Fixes rooms that are live but never record, on Linux/macOS (the native fetcher):
+
+* **Recordings starting at the same moment no longer fail together.** When two rooms came online in the same check, both recordings started in the same second. Their connections sometimes failed with `TLS13_DOWNGRADE`, so both gave up, were retried together on the next check, and collided again, over and over. Chaturdown now waits a random 1.5–4 seconds between starting recordings.
+* **The first connection is retried.** Getting the stream link and the stream's playlist are now retried up to 5 times, with a random 1.5–4 second wait, instead of giving up on the first failure.
+
+Windows isn't affected (it records through yt-dlp). No configuration changes needed.
+
 ## V5.3.1 — Bug Fixes (December 2026)
 
 Two small fixes to how Chaturdown reads your cookies file:

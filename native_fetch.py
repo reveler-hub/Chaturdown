@@ -47,6 +47,7 @@ already uses via _terminate_process):
 """
 import argparse
 import os
+import random
 import re
 import signal
 import subprocess
@@ -66,6 +67,12 @@ CHATVIDEOCONTEXT_URL = "https://chaturbate.com/get_edge_hls_url_ajax/"
 SEGMENT_MAX_RETRIES = 5
 SEGMENT_RETRY_DELAY = 0.5
 REQUEST_TIMEOUT = 15
+# Startup requests (stream link + master playlist) are retried: when two
+# recordings start in the same second, the "firefox" profile's TLS
+# handshakes sometimes fail with TLS13_DOWNGRADE. A random wait between
+# tries keeps two rooms from colliding again on the retry.
+STARTUP_MAX_ATTEMPTS = 5
+STARTUP_RETRY_WAIT = (1.5, 4.0)
 BLOCKING_RELOAD_TIMEOUT = 20  # segments land every ~1.6-2s; well above that
 NO_PROGRESS_TIMEOUT = 60  # neither track landing a segment this long -> stalled, exit and let Chaturdown relaunch
 PLAYLIST_RESYNC_AFTER_FAILURES = 5  # consecutive playlist-reload failures before re-resolving a fresh chunklist URL
@@ -125,6 +132,20 @@ def resolve_hls_url(username: str, cookies_file, user_agent, proxies=None) -> tu
                        impersonate=IMPERSONATE)
     data = r.json()
     return data.get("url") or None, data.get("room_status", "")
+
+
+def with_startup_retry(what: str, fn):
+    """Run fn(), retrying network errors with a random wait. Every try
+    makes a new connection (fn uses one-shot requests, not a session)."""
+    for attempt in range(1, STARTUP_MAX_ATTEMPTS + 1):
+        try:
+            return fn()
+        except requests.exceptions.RequestException as e:
+            if attempt == STARTUP_MAX_ATTEMPTS or _stop.is_set():
+                raise
+            wait = random.uniform(*STARTUP_RETRY_WAIT)
+            log(f"{what} failed: {e}; retrying in {wait:.1f}s ({attempt}/{STARTUP_MAX_ATTEMPTS})")
+            time.sleep(wait)
 
 
 def pick_best_variant(master_text: str, master_url: str) -> tuple[str, str]:
@@ -415,14 +436,19 @@ def main():
     if not sys.platform.startswith("win"):
         signal.signal(signal.SIGTERM, handle_sigint)
 
-    hls_url, room_status = resolve_hls_url(args.username, args.cookies, args.user_agent, proxies)
+    hls_url, room_status = with_startup_retry(
+        "stream link request",
+        lambda: resolve_hls_url(args.username, args.cookies, args.user_agent, proxies))
     if not hls_url:
         log(f"room not public (status={room_status})")
         sys.exit(1)
 
-    r = requests.get(hls_url, headers=CDN_HEADERS, proxies=proxies,
-                     timeout=REQUEST_TIMEOUT, impersonate=IMPERSONATE)
-    r.raise_for_status()
+    def _fetch_master():
+        resp = requests.get(hls_url, headers=CDN_HEADERS, proxies=proxies,
+                            timeout=REQUEST_TIMEOUT, impersonate=IMPERSONATE)
+        resp.raise_for_status()
+        return resp
+    r = with_startup_retry("master playlist fetch", _fetch_master)
     video_url, audio_url = pick_best_variant(r.text, hls_url)
     log(f"video: {video_url.split('?')[0]}")
     log(f"audio: {audio_url.split('?')[0]}")
