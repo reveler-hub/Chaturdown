@@ -276,7 +276,7 @@ ENABLE_NETWORK_LOG = False
 # END OF CONFIGURATION
 # ============================================================
 
-SCRIPT_VERSION = "V5.3.2"
+SCRIPT_VERSION = "V5.3.3"
 _GITHUB_RELEASES_API = "https://api.github.com/repos/reveler-hub/Chaturdown/releases/latest"
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -290,6 +290,9 @@ MOVED_DIR     = resolve_path(MOVED_DIR_STR) if MOVED_DIR_STR.strip() else None
 DOWNLOAD_LOG  = resolve_path(DOWNLOAD_LOG_STR)
 MODELS_FILE   = resolve_path(MODELS_FILE_STR)
 YTDLP_ERROR_LOG = BASE_DIR / "Chaturdown_ytdlp_errors.log"
+# One line per finished recording: how long, how big, why it ended, and
+# native_fetch's segment counts. Pruned after 2 days, like the other logs.
+RECORDINGS_LOG = BASE_DIR / "Chaturdown_recordings.log"
 NETWORK_LOG = BASE_DIR / "Chaturdown_network_log.txt"
 _network_log_lock = threading.Lock()
 
@@ -997,6 +1000,10 @@ def _build_ytdlp_cmd(username: str, output_path: Path) -> list[str]:
     return cmd
 
 _NATIVE_FETCH_SCRIPT = BASE_DIR / "native_fetch.py"
+# native_fetch.py exit code: the broadcaster's stream restarted with new
+# segment numbering, so that file is finished -- start the next one now
+# instead of waiting for the next poll. (0 = normal end of the show.)
+NATIVE_EXIT_STREAM_RESTARTED = 3
 
 def _build_native_fetch_cmd(username: str, output_path: Path) -> list[str]:
     """Alternative to _build_ytdlp_cmd, used when USE_NATIVE_FETCHER is
@@ -1104,13 +1111,66 @@ def _log_ytdlp_failure(username: str, returncode: int, tail_lines: list[str]) ->
     YTDLP_ERROR_LOG.write_text(("\n" + ("-" * 70) + "\n").join(kept) + "\n")
 
 
+# ffmpeg's once-a-second "frame=... size=..." progress lines: still used as
+# the watchdog's heartbeat, but kept out of the error-log tail, where they
+# used to crowd out the lines that explain a failure.
+_PROGRESS_LINE_RE = re.compile(r"^(frame=|size=)")
+# native_fetch.py's last line, e.g. "final: video=20 segs written, 0 failed,
+# 0 retries, 0 skipped; audio=..." ("skipped" is missing in older versions).
+# Lines that mean something went wrong. The first few are kept for the
+# error log even when a long run of retries pushes them out of the tail --
+# otherwise the entry can't show how the trouble started.
+_PROBLEM_LINE_RE = re.compile(r"HTTP \d|retry|retrying|fail|error|skipping|resync|stalled|timed out", re.I)
+_FIRST_PROBLEMS_KEPT = 15
+_FINAL_LINE_RE = re.compile(r"(video|audio)=(\d+) segs written, (\d+) failed, \d+ retries(?:, (\d+) skipped)?")
+
+
+def _log_recording(filename: str, duration_s: float, size_b: int, reason: str, final_line: str) -> None:
+    """Append one summary line to RECORDINGS_LOG, dropping lines older than
+    2 days. Never raises: logging must not break a recording."""
+    try:
+        now = datetime.datetime.now()
+        h, rem = divmod(int(duration_s), 3600)
+        m, sec = divmod(rem, 60)
+        parts = [f"[{now:%Y-%m-%d %H:%M:%S}] {filename}", f"{h}:{m:02d}:{sec:02d}",
+                 format_size(size_b), reason]
+        for track, segs, failed, skipped in _FINAL_LINE_RE.findall(final_line or ""):
+            parts.append(f"{track} {segs} segs, {failed} failed, {skipped or '?'} skipped")
+        cutoff = f"[{now - datetime.timedelta(days=2):%Y-%m-%d %H:%M:%S}]"
+        old = RECORDINGS_LOG.read_text().splitlines() if RECORDINGS_LOG.exists() else []
+        kept = [ln for ln in old if ln[:21] >= cutoff]
+        kept.append(" | ".join(parts))
+        RECORDINGS_LOG.write_text("\n".join(kept) + "\n")
+    except Exception:
+        pass
+
+
+def _error_log_lines(first_problems: list, recent_lines) -> list[str]:
+    """The first problem lines, then the tail, each in output order, with a
+    marker where lines were left out. Items are (line_number, text)."""
+    merged = dict(first_problems)
+    merged.update(recent_lines)
+    out, prev = [], None
+    for n in sorted(merged):
+        if prev is not None and n > prev + 1:
+            out.append(f"... {n - prev - 1} lines left out ...")
+        out.append(merged[n])
+        prev = n
+    return out
+
+
 def download_stream(username: str) -> bool:
     """Runs one recording segment. Returns True if the segment ended
-    because a duration/size limit tripped (caller should immediately
-    start the next segment), False otherwise (stall, low disk, real
-    stream end, or non-zero exit — caller waits for the next poll)."""
+    because a duration/size limit tripped or the broadcaster's stream
+    restarted (caller should immediately start the next segment), False
+    otherwise (stall, low disk, real stream end, or non-zero exit — caller
+    waits for the next poll)."""
     output_path = _next_filename(username)
     SHARED_STATE[username]["target"] = output_path
+    SHARED_STATE[username]["stop_reason"] = None
+    started = time.time()
+    final_line = ""
+    stream_error = False
 
     cmd = _build_native_fetch_cmd(username, output_path) if USE_NATIVE_FETCHER else _build_ytdlp_cmd(username, output_path)
     process = subprocess.Popen(
@@ -1127,19 +1187,30 @@ def download_stream(username: str) -> bool:
     SHARED_STATE[username]["process"] = process
 
     watchdog = DownloadWatchdog(process, output_path)
-    recent_lines: deque = deque(maxlen=40)
+    recent_lines: deque = deque(maxlen=80)    # (line_number, "HH:MM:SS text")
+    first_problems: list = []
+    line_no = 0
 
     try:
         for line in process.stdout:
             clean_line = ansi_escape.sub('', line.strip())
             if not clean_line: continue
             watchdog.ping()
-            recent_lines.append(clean_line)
             _log_network_line(username, clean_line)
+            if _PROGRESS_LINE_RE.match(clean_line):
+                continue
+            line_no += 1
+            stamped = f"{datetime.datetime.now():%H:%M:%S} {clean_line}"
+            recent_lines.append((line_no, stamped))
+            if len(first_problems) < _FIRST_PROBLEMS_KEPT and _PROBLEM_LINE_RE.search(clean_line):
+                first_problems.append((line_no, stamped))
+            if clean_line.startswith("final:"):
+                final_line = clean_line
 
             if "giving up after" in clean_line.lower() or "unable to download" in clean_line.lower():
                 set_api_status(f"Status: Stream error for {username}")
                 print(f"⚠️ Stream error for {username}: {clean_line}", file=sys.stderr)
+                stream_error = True
                 watchdog.stop()
                 _terminate_process(process, "Stream ended")
                 break
@@ -1149,6 +1220,8 @@ def download_stream(username: str) -> bool:
         print(f"⚠️ Download interrupted by user for {username}", file=sys.stderr)
         _terminate_process(process, "User interrupt")
         watchdog.stop()
+        _log_recording(output_path.name, time.time() - started, get_download_size(output_path),
+                       "interrupted", final_line)
         SHARED_STATE[username]["target"] = None
         SHARED_STATE[username]["process"] = None
         _log_download(output_path.name)
@@ -1167,6 +1240,8 @@ def download_stream(username: str) -> bool:
         # not a real failure — don't clobber that message with a scary
         # "yt-dlp failed" one.
         pass
+    elif USE_NATIVE_FETCHER and process.returncode == NATIVE_EXIT_STREAM_RESTARTED:
+        set_api_status(f"Status: {username}'s stream restarted — continuing in a new file")
     elif process.returncode != 0:
         if get_download_size(output_path) == 0:
             # Nothing was ever written — almost always means the room
@@ -1178,16 +1253,41 @@ def download_stream(username: str) -> bool:
             print(f"ℹ️ {username}: yt-dlp exited (code {process.returncode}) without writing any "
                   f"data — likely wasn't actually public by connection time.", file=sys.stderr)
         else:
-            set_api_status(f"Status: yt-dlp failed for {username} (code {process.returncode}) — see {YTDLP_ERROR_LOG.name}")
-            print(f"⚠️ yt-dlp failed for {username} with return code {process.returncode} — see {YTDLP_ERROR_LOG.name}", file=sys.stderr)
-            _log_ytdlp_failure(username, process.returncode, list(recent_lines))
+            engine = ("native_fetch" if USE_NATIVE_FETCHER else "yt-dlp")
+            set_api_status(f"Status: {engine} failed for {username} (code {process.returncode}) — see {YTDLP_ERROR_LOG.name}")
+            print(f"⚠️ {engine} failed for {username} with return code {process.returncode} — see {YTDLP_ERROR_LOG.name}", file=sys.stderr)
+            _log_ytdlp_failure(username, process.returncode, _error_log_lines(first_problems, recent_lines))
+
+    size_b = get_download_size(output_path)
+    if stream_error:
+        reason = "stream error"
+    elif watchdog.stop_reason:
+        reason = watchdog.stop_reason                # stall / duration / size / low_disk
+    elif SHARED_STATE[username].get("stop_reason"):
+        reason = SHARED_STATE[username]["stop_reason"]
+    elif _STOP.is_set():
+        reason = "app stopped"
+    elif (USE_NATIVE_FETCHER and process.returncode == NATIVE_EXIT_STREAM_RESTARTED):
+        reason = "restarted"
+    elif process.returncode == 0:
+        reason = "ended"
+    elif size_b == 0:
+        reason = f"not live at start (code {process.returncode})"
+    else:
+        reason = f"failed (code {process.returncode})"
+    if reason == "ended":
+        set_api_status(f"Status: {username}'s stream ended")
+    _log_recording(output_path.name, time.time() - started, size_b, reason, final_line)
 
     _log_download(output_path.name)
     _move_completed(output_path, username)
     SHARED_STATE[username]["target"] = None
     SHARED_STATE[username]["process"] = None
 
-    return watchdog.stop_reason in ("duration", "size")
+    if watchdog.stop_reason in ("duration", "size"):
+        return True
+    return (USE_NATIVE_FETCHER and not watchdog.stop_reason
+            and process.returncode == NATIVE_EXIT_STREAM_RESTARTED)
 
 
 # ============================================================================
@@ -1326,6 +1426,7 @@ def watch_loop(usernames: list[str]):
                 if STOP_REMOVED_DOWNLOADS:
                     proc = SHARED_STATE.get(u, {}).get("process")
                     if proc is not None:
+                        SHARED_STATE[u]["stop_reason"] = "removed from list"
                         set_api_status(f"Status: {u} removed from models.txt — stopping download")
                         # Terminate in a background thread: _terminate_process can
                         # block waiting for a graceful SIGINT exit, and we don't

@@ -250,7 +250,9 @@ chaturdown/
 ├── models.txt                   # usernames to watch, checked automatically for changes
 ├── Chaturdown_Cookies.txt       # your exported browser cookies
 ├── Chaturdown_Settings.txt      # your User-Agent (saved by setup) and optional IMPERSONATE
-├── Chaturdown_logs.txt     # rolling 2-day download history
+├── Chaturdown_logs.txt          # rolling 2-day download history
+├── Chaturdown_recordings.log    # one line per finished recording: length, size, why it ended
+├── Chaturdown_ytdlp_errors.log  # output of recordings that failed, for troubleshooting
 ├── native_fetch.py              # built-in stream downloader, used by default on Linux/macOS
 └── Videos/
     ├── model_username_1/

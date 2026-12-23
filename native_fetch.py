@@ -76,6 +76,12 @@ STARTUP_RETRY_WAIT = (1.5, 4.0)
 BLOCKING_RELOAD_TIMEOUT = 20  # segments land every ~1.6-2s; well above that
 NO_PROGRESS_TIMEOUT = 60  # neither track landing a segment this long -> stalled, exit and let Chaturdown relaunch
 PLAYLIST_RESYNC_AFTER_FAILURES = 5  # consecutive playlist-reload failures before re-resolving a fresh chunklist URL
+# Exit codes besides 0 (clean stop) and 1 (stalled/failed). Chaturdown.py
+# reads these: "ended" is a normal end of the show, "restarted" means the
+# broadcaster's stream restarted with new segment numbering -- this file is
+# finished and the next one should start right away.
+EXIT_STREAM_ENDED = 0
+EXIT_STREAM_RESTARTED = 3
 # Browser to impersonate (overridden by --impersonate, which Chaturdown.py
 # passes from its IMPERSONATE setting). If the CDN starts returning 403
 # again, try another one: "chrome", "safari", "edge".
@@ -96,6 +102,20 @@ _OUTPUT_FFMPEG_ARGS = [
 ]
 
 _stop = threading.Event()
+_end_reason = None          # "ended" / "restarted", set by whichever track notices first
+_end_lock = threading.Lock()
+
+
+def _finish(reason: str, msg: str) -> None:
+    """Stop both tracks because the stream itself ended or restarted (not
+    a fetch failure). The first track to notice wins; ffmpeg then closes
+    the file normally."""
+    global _end_reason
+    with _end_lock:
+        if _end_reason is None:
+            _end_reason = reason
+            log(msg)
+    _stop.set()
 
 
 def log(msg: str):
@@ -206,6 +226,7 @@ class TrackFetcher:
         self.bytes_written = 0
         self.retries_used = 0
         self.failed_segments = 0
+        self.skipped_segments = 0   # expired from the live window before we got to them
         self._pipe_fh = None
 
     def _fetch_with_retry(self, url: str) -> bytes | None:
@@ -257,7 +278,10 @@ class TrackFetcher:
         try:
             hls_url, room_status = resolve_hls_url(self.username, self.cookies_file, self.user_agent, self.proxies)
             if not hls_url:
-                log(f"[{self.name}] resync: room not public (status={room_status})")
+                # The show is over (offline/private/hidden) -- that's why the
+                # playlist is being refused. Stop now instead of waiting out
+                # NO_PROGRESS_TIMEOUT and exiting as if it were a failure.
+                _finish("ended", f"stream ended: room is {room_status or 'not public'}")
                 return False
             r = requests.get(hls_url, headers=CDN_HEADERS, proxies=self.proxies,
                              timeout=REQUEST_TIMEOUT, impersonate=IMPERSONATE)
@@ -270,6 +294,30 @@ class TrackFetcher:
         self.chunklist_url = new_url
         log(f"[{self.name}] resync: got fresh chunklist URL")
         return True
+
+    def _stream_restarted(self, next_msn: int) -> bool:
+        """Called after a blocking reload got HTTP 400. LL-HLS servers send
+        400 when _HLS_msn is more than two segments past the newest one --
+        which is what happens when the broadcaster's stream restarts and
+        its segment numbering starts over: we'd keep asking for a number
+        that won't exist for hours. A plain reload (no _HLS_msn) shows
+        where the stream really is; if its newest segment is well below
+        what we're waiting for, the numbering was reset."""
+        try:
+            r = self.session.get(self.chunklist_url, timeout=REQUEST_TIMEOUT)
+        except requests.exceptions.RequestException:
+            return False
+        if r.status_code != 200:
+            return False
+        seq = re.search(r'-MEDIA-SEQUENCE:(\d+)', r.text)
+        if not seq:
+            return False
+        segs = [u for u in re.findall(r'^(?!#)(\S+\.m4s\S*)$', r.text, re.MULTILINE) if "seg_" in u]
+        newest = int(seq.group(1)) + len(segs) - 1
+        if newest + 2 < next_msn:
+            log(f"[{self.name}] segment numbering went back from {next_msn} to {newest}")
+            return True
+        return False
 
     def _write(self, data: bytes) -> bool:
         """Returns False if the pipe is gone (ffmpeg exited/closed its
@@ -355,6 +403,12 @@ class TrackFetcher:
                     time.sleep(1)
                     continue
                 if r.status_code != 200:
+                    if r.status_code == 400 and self._stream_restarted(next_msn):
+                        # A new stream can't be appended to this file (new
+                        # init segment, timestamps from zero): finish it and
+                        # let Chaturdown start the next file immediately.
+                        _finish("restarted", "stream restarted -- finishing this file")
+                        return
                     log(f"[{self.name}] playlist reload HTTP {r.status_code}; retrying")
                     consecutive_playlist_failures += 1
                     if consecutive_playlist_failures >= PLAYLIST_RESYNC_AFTER_FAILURES:
@@ -392,6 +446,7 @@ class TrackFetcher:
                         log(f"[{self.name}] skipping {skipped} segments ahead, "
                             f"expired from playlist (was waiting for {next_msn}, "
                             f"oldest available is now {min_msn_present})")
+                        self.skipped_segments += skipped
                         next_msn = min_msn_present
 
                 new_urls = [rel for msn, rel in present if msn >= next_msn]
@@ -531,10 +586,13 @@ def main():
         except subprocess.TimeoutExpired:
             ffmpeg_proc.kill()
 
+    # Chaturdown.py parses this line for its recordings log -- keep the format.
     log(f"final: video={video_fetcher.segments_written} segs written, "
-        f"{video_fetcher.failed_segments} failed, {video_fetcher.retries_used} retries; "
+        f"{video_fetcher.failed_segments} failed, {video_fetcher.retries_used} retries, "
+        f"{video_fetcher.skipped_segments} skipped; "
         f"audio={audio_fetcher.segments_written} segs written, "
-        f"{audio_fetcher.failed_segments} failed, {audio_fetcher.retries_used} retries")
+        f"{audio_fetcher.failed_segments} failed, {audio_fetcher.retries_used} retries, "
+        f"{audio_fetcher.skipped_segments} skipped")
 
     for p in (video_pipe, audio_pipe):
         try:
@@ -546,6 +604,10 @@ def main():
     except OSError:
         pass
 
+    if _end_reason == "restarted":
+        sys.exit(EXIT_STREAM_RESTARTED)
+    if _end_reason == "ended":
+        sys.exit(EXIT_STREAM_ENDED)
     sys.exit(exit_code_override if exit_code_override is not None else (ffmpeg_proc.returncode or 0))
 
 

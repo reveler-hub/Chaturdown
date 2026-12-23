@@ -11,6 +11,8 @@ Chaturdown_Settings.txt
 
 # Generated at runtime
 Chaturdown_logs.txt
+Chaturdown_recordings.log
+Chaturdown_ytdlp_errors.log
 .last_yt_dlp_update
 Videos/
 

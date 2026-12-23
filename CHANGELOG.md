@@ -1,5 +1,20 @@
 # Changelog
 
+## V5.3.3 — Bug Fixes (December 2026)
+
+Fixes for the native fetcher (Linux/macOS), found by going through a few days of error logs:
+
+* **A restarted stream no longer splits the recording with gaps.** When a broadcaster's stream restarts, its segment numbers start over. The fetcher kept asking for the next number from the old stream, and the server answered `400 Bad Request` every time. After 60 seconds it gave up, and the next check started a new file a minute or two later. One show was split into about 20 files with gaps of a few minutes between them. The fetcher now spots the restart within a second, finishes the file, and Chaturdown starts the next file straight away.
+* **The end of a show is no longer reported as a failure.** When a room went offline, private or hidden, the fetcher waited 60 seconds and exited with an error, so most entries in `Chaturdown_ytdlp_errors.log` were ordinary endings, and the status bar said "yt-dlp failed". It now stops as soon as the show ends, without an error. The status bar also names the engine that actually failed (native_fetch or yt-dlp).
+
+Logging:
+
+* **New `Chaturdown_recordings.log`:** one line per finished recording, with its length, size and why it ended (ended, restarted, stall, size or duration limit, failed…), plus the fetcher's segment counts. Pruned after 2 days, like the other logs.
+* **Clearer error-log entries:** ffmpeg's progress lines are left out, each line has the time of day, and the first problem lines are kept even when a long run of retries follows them, so an entry shows how the trouble started.
+* **Skipped segments are counted:** when the fetcher falls behind and has to skip segments, the count now appears in its summary and in the recordings log.
+
+No configuration changes needed. Windows (yt-dlp) gets the new recordings log and error-log format too.
+
 ## V5.3.2 — Bug Fix (December 2026)
 
 Fixes rooms that are live but never record, on Linux/macOS (the native fetcher):
