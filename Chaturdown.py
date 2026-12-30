@@ -276,7 +276,7 @@ ENABLE_NETWORK_LOG = False
 # END OF CONFIGURATION
 # ============================================================
 
-SCRIPT_VERSION = "V5.3.3"
+SCRIPT_VERSION = "V5.3.4"
 _GITHUB_RELEASES_API = "https://api.github.com/repos/reveler-hub/Chaturdown/releases/latest"
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -931,6 +931,22 @@ def _filename_index_pattern(username: str) -> re.Pattern:
     parts.append(r"\.mkv$")
     return re.compile("".join(parts))
 
+def _index_numbers(folder: Path, pattern: re.Pattern) -> list[int]:
+    """The {index} numbers of the recordings in folder. A folder that's
+    missing or can't be read (e.g. an offline network share) counts as
+    empty."""
+    numbers = []
+    try:
+        for f in folder.iterdir():
+            if not f.is_file():
+                continue
+            m = pattern.match(f.name)
+            if m:
+                numbers.append(int(m.group(1)))
+    except OSError:
+        pass
+    return numbers
+
 def _next_filename(username: str) -> Path:
     out_folder = VIDEOS_DIR / username
     out_folder.mkdir(parents=True, exist_ok=True)
@@ -947,14 +963,14 @@ def _next_filename(username: str) -> Path:
     has_index = "{index" in FILENAME_FORMAT
     if has_index:
         pattern = _filename_index_pattern(username)
-        existing_numbers = []
-        for f in out_folder.iterdir():
-            if not f.is_file():
-                continue
-            m = pattern.match(f.name)
-            if m:
-                existing_numbers.append(int(m.group(1)))
-        fmt_kwargs["index"] = (max(existing_numbers) + 1) if existing_numbers else 1
+        existing_numbers = _index_numbers(out_folder, pattern)
+        if MOVED_DIR is not None:
+            # Finished files are moved out of out_folder, so count the
+            # ones already moved too -- otherwise numbering restarts at 1
+            # after every move.
+            moved_folder = (MOVED_DIR / username) if MOVED_DIR_PER_USER else MOVED_DIR
+            existing_numbers += _index_numbers(moved_folder, pattern)
+        fmt_kwargs["index"] = max(existing_numbers, default=0) + 1
 
     name = FILENAME_FORMAT.format(**fmt_kwargs)
     candidate = out_folder / f"{name}.mkv"

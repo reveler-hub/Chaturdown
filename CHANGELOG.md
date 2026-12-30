@@ -1,5 +1,15 @@
 # Changelog
 
+## V5.3.4 — Bug Fix (December 2026)
+
+Fixes file numbering when finished recordings are moved to another folder (`MOVED_DIR`):
+
+* **Recordings keep counting up instead of all being numbered 001.** Chaturdown picks the next number by looking at the recordings already in the download folder. With `MOVED_DIR` set, each finished file is moved out of that folder, so the next recording found nothing there and started again at `001`. Every recording ended up as `name_001.mkv`, and the moved copies were renamed `name_001_02.mkv`, `name_001_03.mkv` and so on to avoid overwriting each other. Chaturdown now also checks the folder files are moved to and carries on from the highest number in either place.
+
+Works with both `MOVED_DIR` layouts (per-streamer folders or one shared folder). Files already named like `name_001_02.mkv` are left as they are; new recordings continue from the highest normal number. If the `MOVED_DIR` folder can't be reached when a recording starts, that recording is numbered as before and nothing gets overwritten.
+
+Only affects setups with `MOVED_DIR` set. No configuration changes needed.
+
 ## V5.3.3 — Bug Fixes (December 2026)
 
 Fixes for the native fetcher (Linux/macOS), found by going through a few days of error logs:
